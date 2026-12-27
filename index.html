@@ -743,6 +743,47 @@ const state = {
   currentListId: null
 };
 
+/* ====================== ほかの画面・「ごはんどうしよ」で変わったデータの読み直し ====================== */
+// 開いたままのあいだに保存データが変わっていたら読み直す(古い内容で上書きして消さないため)
+function syncFromStorage(){
+  let latest;
+  try{
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if(!raw || raw === JSON.stringify(state.data)) return false;
+    latest = JSON.parse(raw);
+  }catch(e){ return false; }
+  if(!latest || !Array.isArray(latest.lists)) return false;
+  if(!latest.history) latest.history = [];
+  // 編集中の画面が持っているリストとつながったままにするため、同じリストは中身だけ入れかえる
+  latest.lists = latest.lists.map(l => {
+    const old = state.data.lists.find(o => o.id === l.id);
+    return old ? Object.assign(old, l) : l;
+  });
+  state.data = latest;
+  return true;
+}
+function refreshIfChanged(){
+  if(document.hidden || document.body.classList.contains("dragging-active")) return;
+  if(!syncFromStorage()) return;
+  const input = document.getElementById("newItemInput");
+  const typing = input ? input.value : "";
+  const focused = input && document.activeElement === input;
+  render();
+  const next = document.getElementById("newItemInput");
+  if(next){ next.value = typing; if(focused) next.focus(); }
+}
+document.addEventListener("visibilitychange", refreshIfChanged);
+window.addEventListener("pageshow", refreshIfChanged);
+window.addEventListener("focus", refreshIfChanged);
+window.addEventListener("storage", e => { if(e.key === STORAGE_KEY) refreshIfChanged(); });
+
+// 「玉ねぎ 1個」のように量がついた行も、よく買うもの「玉ねぎ」と同じ品として見る
+function isSameFavorite(favText, itemText){
+  if(favText === itemText) return true;
+  if(!itemText.startsWith(favText)) return false;
+  return /^(＋|[ 　](約|[0-9０-９½¼¾⅓⅔一二三四五六半]))/.test(itemText.slice(favText.length));
+}
+
 /* ====================== 完了アイテムの履歴移動 ====================== */
 // (12) チェックしてもすぐには履歴に移動せず、一定時間(猶予)経過後に移動する
 //      うっかりチェックしてもしばらくは元に戻せるようにするための仕様
@@ -784,6 +825,8 @@ migrateCompletedToHistory();
 
 // アプリを開いたままにしている間も、猶予時間が経過したら自動で履歴へ移す
 setInterval(() => {
+  if(document.hidden) return; // 見ていないあいだは書きこまない(開いたときに読み直す)
+  refreshIfChanged();
   const changed = migrateCompletedToHistory();
   if(changed) render();
 }, 5 * 60 * 1000); // 5分ごとに確認
@@ -1070,7 +1113,7 @@ function renderDetail(){
   mainEl.style.paddingBottom = "";
 
   const activeItems = list.items.filter(i => !i.done);
-  const activeTexts = new Set(activeItems.map(i => i.text));
+  const activeTexts = { has: favText => activeItems.some(i => isSameFavorite(favText, i.text)) };
   const favChips = list.favorites.filter(f => !activeTexts.has(f.text));
 
   let html = "";
@@ -1144,11 +1187,11 @@ function renderDetail(){
     row.querySelector(".starbtn").addEventListener("click", () => {
       item.starred = !item.starred;
       if(item.starred){
-        if(!list.favorites.some(f => f.text === item.text)){
+        if(!list.favorites.some(f => isSameFavorite(f.text, item.text))){
           list.favorites.push({ id: uid(), text: item.text });
         }
       }else{
-        list.favorites = list.favorites.filter(f => f.text !== item.text);
+        list.favorites = list.favorites.filter(f => !isSameFavorite(f.text, item.text));
       }
       saveData();
       render();
